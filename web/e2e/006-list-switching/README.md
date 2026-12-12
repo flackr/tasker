@@ -21,12 +21,12 @@ As a mobile user, I want a compact single-line header showing the active list an
 
 ---
 
-## Tapping the + button opens the New Task modal populated with Hardware categories
+## Tapping the + button opens the Add Task modal with Hardware categories, notes, and priority
 
-![Tapping the + button opens the New Task modal populated with Hardware categories](./screenshots/002-add-task-modal.png)
+![Tapping the + button opens the Add Task modal with Hardware categories, notes, and priority](./screenshots/002-add-task-modal.png)
 
 **Verifications:**
-- [x] New Task dialog is visible with Electrical and Fasteners options
+- [x] Add Task dialog is visible with Electrical and Fasteners options
 
 ---
 

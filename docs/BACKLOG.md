@@ -151,6 +151,9 @@ This document tracks all planned work towards building the complete tasker ecosy
 
 ---
 
+- [x] Inline rapid-fire task creation in PWA (Enter adds & keeps typing) with persistent DOM slots so background auto-categorization and sync never wipe out typed text or open modals
+- [x] Markdown checklist Import (Add / smart Replace preserving matched tasks) & Export to clipboard in `@tasker/core` + PWA side drawer (supporting optional top-level category bullets with indented sublists)
+
 ## Milestone 6 — Recipe & Meal Planning (PWA)
 
 - [ ] Implement Markdown ingredient parser in `@tasker/core` (`## Ingredients` section → items + parenthesised aisle tags)

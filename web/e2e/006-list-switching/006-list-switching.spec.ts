@@ -121,19 +121,19 @@ test('US-006: Compact mobile header, side drawer list switching, + add-task dial
       ],
     });
 
-    // Tap floating + button to open New Task modal
+    // Tap floating + button → opens full Add Task dialog populated with Hardware categories, notes & priority
     await page.getByTestId('add-task-fab').click();
     await expect(page.getByTestId('add-task-modal')).toBeVisible();
 
     await tester.step('add-task-modal', {
-      description: 'Tapping the + button opens the New Task modal populated with Hardware categories',
+      description: 'Tapping the + button opens the Add Task modal with Hardware categories, notes, and priority',
       verifications: [
         {
-          spec: 'New Task dialog is visible with Electrical and Fasteners options',
+          spec: 'Add Task dialog is visible with Electrical and Fasteners options',
           check: async () => {
             await expect(page.getByTestId('add-task-modal')).toBeVisible();
-            await expect(page.getByLabel('Category')).toContainText('Electrical');
-            await expect(page.getByLabel('Category')).toContainText('Fasteners');
+            await expect(page.getByLabel('Task category')).toContainText('Electrical');
+            await expect(page.getByLabel('Task category')).toContainText('Fasteners');
           },
         },
       ],

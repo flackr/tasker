@@ -23,13 +23,13 @@ As a user with a browser supporting the Web Prompt API (LanguageModel), I want t
 
 ---
 
-## Newly added uncategorized task is automatically categorized into Dairy by the local AI
+## Rapid inline Enter additions are auto-categorized in the background (Cheddar Cheese → Dairy, Avocados → Produce) without replacing the input DOM or losing typed text
 
-![Newly added uncategorized task is automatically categorized into Dairy by the local AI](./screenshots/002-quick-add-auto-categorized.png)
+![Rapid inline Enter additions are auto-categorized in the background (Cheddar Cheese → Dairy, Avocados → Produce) without replacing the input DOM or losing typed text](./screenshots/002-quick-add-auto-categorized.png)
 
 **Verifications:**
-- [x] Cheddar Cheese appears inside the Dairy category group
-- [x] Server persisted Cheddar Cheese with CATEGORIES:Dairy
+- [x] Cheddar Cheese appears inside Dairy and Avocados appears inside Produce
+- [x] Server persisted both tasks with their assigned CATEGORIES
 
 ---
 

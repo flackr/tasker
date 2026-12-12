@@ -11,6 +11,7 @@ export interface ListViewProps {
   focusedUid: string | null;
   promptApiAvailability: PromptApiAvailability;
   autoCategorizeProgress: string | null;
+  feedbackMessage: string | null;
 }
 
 export interface AddTaskModalProps {
@@ -59,63 +60,20 @@ function groupTasksByCategory(tasks: Task[], categoryOrder: string[]): CategoryG
   return groups;
 }
 
-export function renderListView({
-  tasks,
-  categoryOrder,
-  conflicts,
-  hideCompleted,
-  focusedUid,
-  promptApiAvailability,
-  autoCategorizeProgress,
-}: ListViewProps): string {
-  const visibleTasks = hideCompleted
-    ? tasks.filter((t) => t.status !== 'COMPLETED')
-    : tasks;
-  const completedCount = tasks.filter((t) => t.status === 'COMPLETED').length;
-  const uncategorizedCount = tasks.filter((t) => t.categories.length === 0).length;
-  const groups = groupTasksByCategory(visibleTasks, categoryOrder);
-  const canAutoCategorize = isPromptApiUsable(promptApiAvailability) && categoryOrder.length > 0;
-
+/**
+ * Renders the static skeleton for the List tab with separate persistent slots so
+ * `#inline-add-slot` is mounted once and NEVER replaced during background
+ * auto-categorization or sync renders.
+ */
+export function renderListShell(categoryOrder: string[]): string {
   return `
     <section class="panel list-panel" data-testid="list-panel">
-      <div class="list-toolbar">
-        <span class="list-count">${visibleTasks.length} ${visibleTasks.length === 1 ? 'item' : 'items'}</span>
-        <div class="list-controls">
-          ${
-            canAutoCategorize && !autoCategorizeProgress && uncategorizedCount > 0
-              ? `<button type="button" id="run-auto-categorize" class="btn-ghost btn-compact" data-testid="run-auto-categorize">Auto-categorize (${uncategorizedCount})</button>`
-              : ''
-          }
-          ${
-            completedCount > 0
-              ? `<button type="button" id="clear-completed-btn" class="btn-danger-outline btn-compact" data-testid="clear-completed-btn">Clear done (${completedCount})</button>`
-              : ''
-          }
-          <label class="toggle-label">
-            <input type="checkbox" id="toggle-hide-completed" ${hideCompleted ? 'checked' : ''} />
-            <span>Hide done (${completedCount})</span>
-          </label>
-        </div>
+      <div id="list-toolbar-slot"></div>
+      <div id="inline-add-slot">
+        ${renderInlineAddBar(categoryOrder)}
       </div>
-
-      ${
-        autoCategorizeProgress
-          ? `<div class="ai-progress-banner" role="status" data-testid="ai-progress-banner">
-              <span>${escapeHtml(autoCategorizeProgress)}</span>
-              <button type="button" id="stop-auto-categorize" class="btn-ghost btn-compact">Stop</button>
-            </div>`
-          : ''
-      }
-
-      ${conflicts.length > 0 ? renderConflictBanners(conflicts) : ''}
-
-      <div class="category-groups" data-testid="task-list">
-        ${
-          groups.length > 0
-            ? groups.map((group) => renderCategoryGroup(group, focusedUid)).join('')
-            : '<p class="empty">No items in this list yet. Tap + to add one.</p>'
-        }
-      </div>
+      <div id="list-banners-slot"></div>
+      <div id="task-groups-slot" class="category-groups" data-testid="task-list"></div>
     </section>
 
     <button
@@ -133,13 +91,125 @@ export function renderListView({
   `;
 }
 
-export function renderAddTaskModal({ categoryOrder }: AddTaskModalProps): string {
-  const categoryOptions = [
+export function renderInlineAddCategoryOptions(categoryOrder: string[]): string {
+  return [
     '<option value="">Uncategorized</option>',
     ...categoryOrder.map(
       (cat) => `<option value="${escapeAttr(cat)}">${escapeHtml(cat)}</option>`,
     ),
   ].join('');
+}
+
+export function renderInlineAddBar(categoryOrder: string[]): string {
+  return `
+    <form id="inline-add-form" class="inline-add-row" data-testid="quick-add-form">
+      <span class="inline-add-icon" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M8 3V13M3 8H13" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+        </svg>
+      </span>
+      <input
+        id="inline-add-summary"
+        class="inline-add-input"
+        name="summary"
+        type="text"
+        placeholder="Add a task…"
+        aria-label="New task"
+        autocomplete="off"
+        data-testid="inline-add-input"
+      />
+      <select
+        id="inline-add-category"
+        class="inline-add-category"
+        name="category"
+        aria-label="Category"
+      >${renderInlineAddCategoryOptions(categoryOrder)}</select>
+      <button type="submit" class="btn-compact inline-add-submit">Add</button>
+    </form>
+  `;
+}
+
+export function renderListToolbar({
+  tasks,
+  categoryOrder,
+  hideCompleted,
+  promptApiAvailability,
+  autoCategorizeProgress,
+}: ListViewProps): string {
+  const visibleTasks = hideCompleted
+    ? tasks.filter((t) => t.status !== 'COMPLETED')
+    : tasks;
+  const completedCount = tasks.filter((t) => t.status === 'COMPLETED').length;
+  const uncategorizedCount = tasks.filter((t) => t.categories.length === 0).length;
+  const canAutoCategorize = isPromptApiUsable(promptApiAvailability) && categoryOrder.length > 0;
+
+  return `
+    <div class="list-toolbar">
+      <span class="list-count">${visibleTasks.length} ${visibleTasks.length === 1 ? 'item' : 'items'}</span>
+      <div class="list-controls">
+        ${
+          canAutoCategorize && !autoCategorizeProgress && uncategorizedCount > 0
+            ? `<button type="button" id="run-auto-categorize" class="btn-ghost btn-compact" data-testid="run-auto-categorize">Auto-categorize (${uncategorizedCount})</button>`
+            : ''
+        }
+        ${
+          completedCount > 0
+            ? `<button type="button" id="clear-completed-btn" class="btn-danger-outline btn-compact" data-testid="clear-completed-btn">Clear done (${completedCount})</button>`
+            : ''
+        }
+        <label class="toggle-label">
+          <input type="checkbox" id="toggle-hide-completed" ${hideCompleted ? 'checked' : ''} />
+          <span>Hide done (${completedCount})</span>
+        </label>
+      </div>
+    </div>
+  `;
+}
+
+export function renderListBanners({
+  autoCategorizeProgress,
+  feedbackMessage,
+  conflicts,
+}: ListViewProps): string {
+  return `
+    ${
+      autoCategorizeProgress
+        ? `<div class="ai-progress-banner" role="status" data-testid="ai-progress-banner">
+            <span>${escapeHtml(autoCategorizeProgress)}</span>
+            <button type="button" id="stop-auto-categorize" class="btn-ghost btn-compact">Stop</button>
+          </div>`
+        : ''
+    }
+    ${
+      feedbackMessage
+        ? `<div class="feedback-banner" role="status" data-testid="feedback-banner">
+            <span>${escapeHtml(feedbackMessage)}</span>
+            <button type="button" id="dismiss-feedback" class="btn-ghost btn-compact" aria-label="Dismiss message">Dismiss</button>
+          </div>`
+        : ''
+    }
+    ${conflicts.length > 0 ? renderConflictBanners(conflicts) : ''}
+  `;
+}
+
+export function renderTaskGroups({
+  tasks,
+  categoryOrder,
+  hideCompleted,
+  focusedUid,
+}: ListViewProps): string {
+  const visibleTasks = hideCompleted
+    ? tasks.filter((t) => t.status !== 'COMPLETED')
+    : tasks;
+  const groups = groupTasksByCategory(visibleTasks, categoryOrder);
+
+  return groups.length > 0
+    ? groups.map((group) => renderCategoryGroup(group, focusedUid)).join('')
+    : '<p class="empty">No items in this list yet. Type above to add one.</p>';
+}
+
+export function renderAddTaskModal({ categoryOrder }: AddTaskModalProps): string {
+  const categoryOptions = renderInlineAddCategoryOptions(categoryOrder);
 
   return `
     <div class="modal-backdrop" id="add-task-backdrop" data-testid="add-task-modal">
@@ -148,31 +218,77 @@ export function renderAddTaskModal({ categoryOrder }: AddTaskModalProps): string
           <h2 id="add-task-title">Add Task</h2>
           <button type="button" class="btn-ghost" id="add-task-close-x" aria-label="Close">Close</button>
         </div>
-        <form id="quick-add-form" class="stack-form" data-testid="quick-add-form">
+        <form id="add-task-modal-form" class="stack-form" data-testid="add-task-modal-form">
           <label>
             <span>Task</span>
             <input
-              id="quick-add-summary"
+              id="modal-add-summary"
               name="summary"
               type="text"
               required
               placeholder="What needs to be done?"
-              aria-label="New task"
+              aria-label="Task title"
             />
           </label>
           <label>
             <span>Category</span>
-            <select name="category" aria-label="Category">${categoryOptions}</select>
+            <select name="category" aria-label="Task category">${categoryOptions}</select>
           </label>
           <label>
             <span>Notes <small class="muted">(optional)</small></span>
             <textarea name="description" rows="2" placeholder="Optional details…"></textarea>
           </label>
+          <label>
+            <span>Priority <small class="muted">(0 none, 1 high – 9 low)</small></span>
+            <input name="priority" type="number" min="0" max="9" value="0" />
+          </label>
           <div class="actions">
-            <button type="submit">Add</button>
+            <button type="submit">Add task</button>
             <button type="button" class="btn-secondary" id="add-task-cancel">Cancel</button>
           </div>
         </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderImportMarkdownModal(): string {
+  const example = [
+    '- Produce',
+    '  - [ ] Apples',
+    '  - [x] Bananas',
+    '- Dairy',
+    '  - [ ] Milk',
+  ].join('\n');
+
+  return `
+    <div class="modal-backdrop" id="import-backdrop" data-testid="import-modal">
+      <div class="panel modal-card" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+        <div class="panel-header">
+          <h2 id="import-modal-title">Import Markdown</h2>
+          <button type="button" class="btn-ghost" id="import-close-x" aria-label="Close">Close</button>
+        </div>
+        <div class="stack-form">
+          <label>
+            <span>Markdown checklist</span>
+            <textarea
+              id="import-markdown-input"
+              class="import-textarea"
+              rows="8"
+              placeholder="${escapeAttr(example)}"
+              aria-label="Markdown checklist"
+              data-testid="import-markdown-input"
+            ></textarea>
+          </label>
+          <p class="import-preview muted" id="import-preview" data-testid="import-preview">
+            Paste checkboxes (- [ ] Item). Optional top-level bullets with indented sublists set categories.
+          </p>
+          <div class="actions">
+            <button type="button" id="import-add-btn" data-testid="import-add-btn" disabled>Add items</button>
+            <button type="button" id="import-replace-btn" class="btn-danger" data-testid="import-replace-btn" disabled>Replace list</button>
+            <button type="button" id="import-cancel-btn" class="btn-secondary">Cancel</button>
+          </div>
+        </div>
       </div>
     </div>
   `;

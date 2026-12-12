@@ -42,13 +42,12 @@ test('US-003: User edits tasks offline and resolves a 412 conflict on reconnect'
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
     await expect(page.getByTestId('offline-banner')).toBeVisible();
 
-    // Queue offline changes: tap + button to add Eggs + check off Milk
-    await page.getByTestId('add-task-fab').click();
-    await expect(page.getByTestId('add-task-modal')).toBeVisible();
-    await page.getByLabel('New task').fill('Eggs');
+    // Queue offline changes: add Eggs via inline quick-add + check off Milk
+    await page.getByTestId('inline-add-input').click();
     await page.getByLabel('Category').selectOption('Dairy');
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(page.getByTestId('add-task-modal')).toBeHidden();
+    await page.getByLabel('New task').fill('Eggs');
+    await page.getByLabel('New task').press('Enter');
+    await page.getByLabel('Category').selectOption('');
     await page.getByLabel('Mark Milk as completed').check();
     await page.mouse.move(0, 0);
 

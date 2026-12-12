@@ -599,6 +599,89 @@ button:hover:not(:disabled) {
   gap: 0.65rem;
 }
 
+.inline-add-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.3rem 0.55rem 0.3rem 0.75rem;
+  margin-bottom: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+}
+
+.inline-add-row:focus-within {
+  border-color: var(--primary-text);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.inline-add-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  color: var(--primary-text);
+  flex-shrink: 0;
+}
+
+input[type='text'].inline-add-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.2rem 0.25rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  line-height: 1.4;
+}
+
+input[type='text'].inline-add-input:focus {
+  outline: none;
+}
+
+select.inline-add-category {
+  width: auto;
+  max-width: 132px;
+  padding: 0.26rem 0.45rem;
+  font-size: 0.8rem;
+  border-radius: 6px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.inline-add-submit {
+  flex-shrink: 0;
+}
+
+.feedback-banner {
+  background: var(--success-bg);
+  border: 1px solid var(--border);
+  color: var(--success-text);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.85rem;
+  margin-bottom: 0.9rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.88rem;
+  font-weight: 500;
+}
+
+textarea.import-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.import-preview {
+  margin: 0;
+}
+
 .ai-progress-banner {
   background: var(--info-bg);
   border: 1px solid var(--info-border);

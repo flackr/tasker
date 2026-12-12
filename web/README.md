@@ -37,8 +37,9 @@ Because the PWA runs on a different origin than your Nextcloud server (for examp
 ### Everyday Workflow
 
 - **Switch lists & navigate:** Tap the menu button (`☰`) or the active list title in the single-line header to open the side drawer. From there you can switch between any of your CalDAV task lists or open **Categories** and **Settings**.
-- **Add tasks:** Tap the floating **`+`** button in the bottom-right corner to open the **Add Task** dialog (with summary, category picker, and optional notes).
-- **Complete, edit & delete tasks:** Tap a checkbox to mark an item done (or **Clear done** to remove all checked items at once). Tap an item's title to edit it inline and reveal compact **Edit** (full details: category, notes, priority) and one-tap **Delete** buttons on the right.
+- **Add tasks inline or via modal:** Type in the **Add a task…** row at the top of the list and press **Enter** to add items back-to-back without losing focus (even while background sync or AI auto-categorization runs), or tap the floating **`+`** button to open the **Add Task** dialog with extra fields (category, notes, priority).
+- **Complete, edit & delete tasks:** Tap a checkbox to mark an item done (or **Clear done** to remove all checked items at once). Tap an item's title to edit it inline (press **Enter** to save), and hover or focus a row to reveal the pencil (**Edit** full details) and cross (one-tap **Delete**) icons on the right.
+- **Import & export Markdown:** Open the side drawer (`☰`) to **Export Markdown** (copies your list as Markdown checkboxes with optional top-level category bullets and indented sublists) or **Import Markdown…** to paste a Markdown checklist and either **Add items** or **Replace list** (matching existing tasks so their UIDs, notes, and metadata are preserved).
 - **Sync status:** The header pill shows `Synced`, `Syncing…`, `Offline`, or `Sync error`, plus a `N pending` badge when offline changes are queued. Tap the pill anytime to trigger a manual sync.
 
 ### Per-List Categories

@@ -1,5 +1,6 @@
 export * from './watch/index.js';
 export * from './types.js';
+export * from './markdown.js';
 export * from './caldav/http.js';
 export * from './caldav/xml.js';
 export * from './caldav/vtodo.js';

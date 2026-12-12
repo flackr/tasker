@@ -74,13 +74,14 @@ test('US-002: User manages tasks and customizes category order', async ({ page }
       ],
     });
 
-    // Tap floating + button to add a Bakery item and check off Apples
-    await page.getByTestId('add-task-fab').click();
-    await expect(page.getByTestId('add-task-modal')).toBeVisible();
-    await page.getByLabel('New task').fill('Sourdough bread');
+    // Add a Bakery item via inline quick-add (Enter keeps focus ready for next item) and check off Apples
+    await page.getByTestId('inline-add-input').click();
     await page.getByLabel('Category').selectOption('Bakery');
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(page.getByTestId('add-task-modal')).toBeHidden();
+    await page.getByLabel('New task').fill('Sourdough bread');
+    await page.getByLabel('New task').press('Enter');
+    await expect(page.getByLabel('New task')).toHaveValue('');
+    await expect(page.getByLabel('New task')).toBeFocused();
+    await page.getByLabel('Category').selectOption('');
     await expect(page.getByTestId('task-list')).toContainText('Sourdough bread');
 
     await page.getByLabel('Mark Apples as completed').check();

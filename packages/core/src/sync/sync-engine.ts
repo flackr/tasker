@@ -14,6 +14,7 @@ export interface CreateTaskInput {
   uid?: string;
   summary: string;
   description?: string;
+  status?: Task['status'];
   categories?: string[];
   priority?: number;
   dtstart?: string;
@@ -71,17 +72,22 @@ export class SyncEngine {
   ): Promise<Task> {
     const uid = input.uid || generateUid();
     const nowIso = now.toISOString();
+    const status = input.status ?? 'NEEDS-ACTION';
     const task: Task = {
       uid,
       calendarHref,
       href: `${ensureTrailingSlash(calendarHref)}${encodeURIComponent(uid)}.ics`,
       summary: input.summary,
-      status: 'NEEDS-ACTION',
+      status,
       categories: input.categories ? input.categories.slice() : [],
       created: nowIso,
       lastModified: nowIso,
       dirty: true,
     };
+    if (status === 'COMPLETED') {
+      task.percentComplete = 100;
+      task.completedAt = nowIso;
+    }
     if (input.description !== undefined) task.description = input.description;
     if (input.priority !== undefined) task.priority = input.priority;
     if (input.dtstart !== undefined) task.dtstart = input.dtstart;

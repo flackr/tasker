@@ -23,10 +23,21 @@ test('US-004: Auto-categorize uncategorized tasks using the browser Prompt API',
     'As a user with a browser supporting the Web Prompt API (LanguageModel), I want to enable Auto-Categorize so uncategorized tasks are stepped through one by one and assigned to matching categories automatically.',
   );
 
-  // Inject a deterministic browser Prompt API (LanguageModel) implementation
+  // Inject a deterministic browser Prompt API (LanguageModel) implementation with an optional gate
+  // so we can verify typing in the inline add box is never disrupted while AI categorizes in background.
   await page.addInitScript(() => {
     const promptLog: string[] = [];
+    let releaseCheddar: (() => void) | null = null;
+    let cheddarGateEnabled = false;
     (window as unknown as { __promptCalls: string[] }).__promptCalls = promptLog;
+    (window as unknown as { __enableCheddarGate: () => void }).__enableCheddarGate = () => {
+      cheddarGateEnabled = true;
+    };
+    (window as unknown as { __releaseCheddar: () => void }).__releaseCheddar = () => {
+      cheddarGateEnabled = false;
+      releaseCheddar?.();
+      releaseCheddar = null;
+    };
     (window as unknown as { LanguageModel: unknown }).LanguageModel = {
       async availability() {
         return 'available';
@@ -35,7 +46,12 @@ test('US-004: Auto-categorize uncategorized tasks using the browser Prompt API',
         return {
           async prompt(input: string) {
             promptLog.push(input);
-            if (/Bananas/i.test(input)) return JSON.stringify({ category: 'Produce' });
+            if (/Cheddar/i.test(input) && cheddarGateEnabled) {
+              await new Promise<void>((resolve) => {
+                releaseCheddar = resolve;
+              });
+            }
+            if (/Bananas|Avocados/i.test(input)) return JSON.stringify({ category: 'Produce' });
             if (/Sourdough/i.test(input)) return JSON.stringify({ category: 'Bakery' });
             if (/Milk|Cheddar/i.test(input)) return JSON.stringify({ category: 'Dairy' });
             return JSON.stringify({ category: null });
@@ -138,28 +154,58 @@ test('US-004: Auto-categorize uncategorized tasks using the browser Prompt API',
       ],
     });
 
-    // Tap + button to add a new uncategorized item while Auto-Categorize is on → automatically lands in Dairy
-    await page.getByTestId('add-task-fab').click();
-    await expect(page.getByTestId('add-task-modal')).toBeVisible();
-    await page.getByLabel('New task').fill('Cheddar Cheese');
-    await page.getByRole('button', { name: 'Add', exact: true }).click();
-    await expect(page.getByTestId('add-task-modal')).toBeHidden();
+    // Add "Cheddar Cheese" inline with Enter, then start typing "Avocados" WHILE background AI is categorizing Cheddar!
+    await page.evaluate(() => (window as unknown as { __enableCheddarGate: () => void }).__enableCheddarGate());
+    const addInput = page.getByTestId('inline-add-input');
+    await addInput.click();
+    // Tag the exact DOM element so we can prove background categorization never replaces it
+    await page.evaluate(() => {
+      const el = document.querySelector('#inline-add-summary');
+      if (el) (el as unknown as { __marker: string }).__marker = 'persistent-input';
+    });
+    await addInput.fill('Cheddar Cheese');
+    await addInput.press('Enter');
+    await expect(addInput).toHaveValue('');
+    await expect(addInput).toBeFocused();
+    await expect(page.getByTestId('ai-progress-banner')).toContainText('Cheddar Cheese');
+
+    // Type the next item while background auto-categorization finishes for Cheddar Cheese
+    await addInput.fill('Avocados');
+    await page.evaluate(() => (window as unknown as { __releaseCheddar: () => void }).__releaseCheddar());
     await expect(page.locator('[data-category="Dairy"]')).toContainText('Cheddar Cheese');
+
+    // Verify DOM node was NOT replaced and typed "Avocados" + focus are 100% intact!
+    await expect(addInput).toHaveValue('Avocados');
+    await expect(addInput).toBeFocused();
+    const markerIntact = await page.evaluate(
+      () => (document.querySelector('#inline-add-summary') as unknown as { __marker?: string })?.__marker === 'persistent-input',
+    );
+    expect(markerIntact).toBe(true);
+
+    // Press Enter to submit Avocados as well → queued AI pass automatically categorizes it into Produce!
+    await addInput.press('Enter');
+    await expect(page.locator('[data-category="Produce"]')).toContainText('Avocados');
     await expect(page.getByTestId('ai-progress-banner')).toBeHidden();
     await expect(page.getByTestId('pending-badge')).toBeHidden();
+    // Blur input so screenshot shows clean resting list
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
     await tester.step('quick-add-auto-categorized', {
-      description: 'Newly added uncategorized task is automatically categorized into Dairy by the local AI',
+      description: 'Rapid inline Enter additions are auto-categorized in the background (Cheddar Cheese → Dairy, Avocados → Produce) without replacing the input DOM or losing typed text',
       verifications: [
         {
-          spec: 'Cheddar Cheese appears inside the Dairy category group',
-          check: async () => await expect(page.locator('[data-category="Dairy"]')).toContainText('Cheddar Cheese'),
+          spec: 'Cheddar Cheese appears inside Dairy and Avocados appears inside Produce',
+          check: async () => {
+            await expect(page.locator('[data-category="Dairy"]')).toContainText('Cheddar Cheese');
+            await expect(page.locator('[data-category="Produce"]')).toContainText('Avocados');
+          },
         },
         {
-          spec: 'Server persisted Cheddar Cheese with CATEGORIES:Dairy',
+          spec: 'Server persisted both tasks with their assigned CATEGORIES',
           check: async () => {
-            const cheddar = server.backend.getTasks('shopping').find((t) => t.ics.includes('Cheddar Cheese'));
-            expect(cheddar?.ics).toContain('CATEGORIES:Dairy');
+            const remote = server.backend.getTasks('shopping');
+            expect(remote.find((t) => t.ics.includes('Cheddar Cheese'))?.ics).toContain('CATEGORIES:Dairy');
+            expect(remote.find((t) => t.ics.includes('Avocados'))?.ics).toContain('CATEGORIES:Produce');
           },
         },
       ],

@@ -6,6 +6,9 @@ import './style.css';
 import {
   createCalDavClient,
   createWebDavClient,
+  parseMarkdownTasks,
+  planMarkdownImport,
+  serializeTasksToMarkdown,
   SyncEngine,
   type CalendarInfo,
   type Credentials,
@@ -37,7 +40,15 @@ import {
 import { registerServiceWorker, requestBackgroundFlush } from './sw-register';
 import { escapeAttr, escapeHtml } from './ui/html';
 import { renderCategoryManager } from './ui/category-manager';
-import { renderAddTaskModal, renderListView } from './ui/list-view';
+import {
+  renderAddTaskModal,
+  renderImportMarkdownModal,
+  renderInlineAddCategoryOptions,
+  renderListBanners,
+  renderListShell,
+  renderListToolbar,
+  renderTaskGroups,
+} from './ui/list-view';
 import { renderSettingsView } from './ui/settings-view';
 import { renderTaskEditor } from './ui/task-editor';
 
@@ -67,6 +78,8 @@ interface AppState {
   creatingConfig: boolean;
   drawerOpen: boolean;
   addingTask: boolean;
+  importingMarkdown: boolean;
+  feedbackMessage: string | null;
 }
 
 const appRoot = document.querySelector<HTMLDivElement>('#app');
@@ -78,8 +91,20 @@ let syncInFlight = false;
 let syncQueued = false;
 let syncQueuedForce = false;
 let autoCategorizeAbort: AbortController | null = null;
+let autoCategorizeQueued = false;
 let categoryWriteChain: Promise<void> = Promise.resolve();
 const attemptedAutoCategorizeUids = new Set<string>();
+
+// Persistent DOM shell & slot tracking so background updates never replace active inputs/modals
+let shellMounted = false;
+let headerSlot: HTMLDivElement | null = null;
+let offlineSlot: HTMLDivElement | null = null;
+let mainSlot: HTMLElement | null = null;
+let drawerSlot: HTMLDivElement | null = null;
+let modalSlot: HTMLDivElement | null = null;
+let renderedMainMode: string | null = null;
+let renderedCategoryKey = '';
+let renderedModalKey = '';
 
 const state: AppState = {
   tab: 'settings',
@@ -103,6 +128,8 @@ const state: AppState = {
   creatingConfig: false,
   drawerOpen: false,
   addingTask: false,
+  importingMarkdown: false,
+  feedbackMessage: null,
 };
 
 function createEngine(credentials: Credentials): SyncEngine {
@@ -129,10 +156,13 @@ async function switchCalendar(
   if (!state.credentials || !calendarHref) return;
   autoCategorizeAbort?.abort();
   autoCategorizeAbort = null;
+  autoCategorizeQueued = false;
   state.autoCategorizeProgress = null;
   attemptedAutoCategorizeUids.clear();
   state.drawerOpen = false;
   state.addingTask = false;
+  state.importingMarkdown = false;
+  state.feedbackMessage = null;
   state.focusedUid = null;
   state.editingUid = null;
   state.confirmingDelete = false;
@@ -153,6 +183,13 @@ async function switchCalendar(
       ? `Loaded ${state.tasks.length} cached task(s). Syncing…`
       : 'Loading tasks…'
     : `Offline — showing ${state.tasks.length} cached task(s).`;
+
+  // Reset inline-add selected category when switching lists
+  const inlineCat = mainSlot?.querySelector<HTMLSelectElement>('#inline-add-category');
+  if (inlineCat) {
+    inlineCat.value = '';
+  }
+
   render();
 
   if (navigator.onLine) {
@@ -229,6 +266,13 @@ async function bootstrap(): Promise<void> {
     if (event.key !== 'Escape') return;
     if (state.addingTask) {
       state.addingTask = false;
+      render();
+    } else if (state.importingMarkdown) {
+      state.importingMarkdown = false;
+      render();
+    } else if (state.editingUid) {
+      state.editingUid = null;
+      state.confirmingDelete = false;
       render();
     } else if (state.drawerOpen) {
       state.drawerOpen = false;
@@ -385,8 +429,13 @@ async function flushOrScheduleSync(): Promise<void> {
 }
 
 async function maybeAutoCategorize(manualTrigger: boolean): Promise<void> {
-  if (autoCategorizeAbort || !syncEngine || !state.credentials?.calendarHref) return;
+  if (!syncEngine || !state.credentials?.calendarHref) return;
   if (!isPromptApiUsable(state.promptApiAvailability) || state.categoryOrder.length === 0) return;
+
+  if (autoCategorizeAbort) {
+    autoCategorizeQueued = true;
+    return;
+  }
 
   if (manualTrigger) {
     attemptedAutoCategorizeUids.clear();
@@ -435,14 +484,25 @@ async function maybeAutoCategorize(manualTrigger: boolean): Promise<void> {
     if (assignedCount > 0) {
       await flushOrScheduleSync();
     } else if (result.cancelled) {
+      autoCategorizeQueued = false;
       state.statusMessage = 'Auto-categorize stopped.';
       render();
+      return;
     } else {
       render();
+    }
+
+    // Pick up any new uncategorized items added while the previous pass was running
+    if (autoCategorizeQueued) {
+      autoCategorizeQueued = false;
+      if (state.autoCategorize && state.tab === 'list') {
+        void maybeAutoCategorize(false);
+      }
     }
   } catch (error) {
     state.autoCategorizeProgress = null;
     autoCategorizeAbort = null;
+    autoCategorizeQueued = false;
     state.statusMessage =
       error instanceof Error ? `Auto-categorize failed: ${error.message}` : 'Auto-categorize failed';
     render();
@@ -511,6 +571,99 @@ async function commitInlineEditAndBlur(): Promise<void> {
   state.focusedUid = null;
   await commitInlineEdit(uid);
   render();
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function handleExportMarkdown(): Promise<void> {
+  state.drawerOpen = false;
+  const markdown = serializeTasksToMarkdown(state.tasks, state.categoryOrder);
+  if (!markdown) {
+    state.feedbackMessage = 'List is empty — nothing to export.';
+    render();
+    return;
+  }
+  const copied = await copyTextToClipboard(markdown);
+  state.feedbackMessage = copied
+    ? `Copied ${state.tasks.length} ${state.tasks.length === 1 ? 'item' : 'items'} as Markdown to clipboard.`
+    : 'Could not access clipboard automatically.';
+  render();
+}
+
+async function handleImportMarkdown(markdown: string, mode: 'add' | 'replace'): Promise<void> {
+  if (!syncEngine || !state.credentials?.calendarHref) return;
+  const parsed = parseMarkdownTasks(markdown);
+  if (parsed.length === 0) return;
+
+  const plan = planMarkdownImport(state.tasks, parsed, {
+    mode,
+    categoryOrder: state.categoryOrder,
+  });
+
+  state.importingMarkdown = false;
+  state.focusedUid = null;
+
+  if (plan.newCategories.length > 0) {
+    await persistCategories([...state.categoryOrder, ...plan.newCategories]);
+  }
+
+  const createdUncategorizedUids: string[] = [];
+  for (const item of plan.toCreate) {
+    const created = await syncEngine.createTask(state.credentials.calendarHref, {
+      summary: item.summary,
+      status: item.completed ? 'COMPLETED' : 'NEEDS-ACTION',
+      categories: item.categories,
+    });
+    if (item.categories.length === 0) {
+      createdUncategorizedUids.push(created.uid);
+    }
+  }
+
+  for (const updated of plan.toUpdate) {
+    await syncEngine.updateTask(updated);
+  }
+
+  for (const deleted of plan.toDelete) {
+    await syncEngine.deleteTask(deleted.uid);
+  }
+
+  const parts: string[] = [];
+  if (plan.toCreate.length > 0) parts.push(`${plan.toCreate.length} added`);
+  if (plan.toUpdate.length > 0) parts.push(`${plan.toUpdate.length} updated`);
+  if (plan.toDelete.length > 0) parts.push(`${plan.toDelete.length} removed`);
+  if (plan.unchangedCount > 0) parts.push(`${plan.unchangedCount} matched`);
+  state.feedbackMessage = `Imported Markdown: ${parts.join(', ') || 'no changes'}.`;
+
+  await flushOrScheduleSync();
+  if (createdUncategorizedUids.length > 0 && state.autoCategorize) {
+    for (const uid of createdUncategorizedUids) {
+      attemptedAutoCategorizeUids.delete(uid);
+    }
+    void maybeAutoCategorize(false);
+  }
 }
 
 function getActiveCalendarName(): string | undefined {
@@ -628,6 +781,32 @@ function renderNavDrawer(hasCalendar: boolean): string {
             : ''
         }
 
+        ${
+          hasCalendar
+            ? `
+          <div class="drawer-section">
+            <div class="drawer-section-label">Markdown</div>
+            <button
+              type="button"
+              id="nav-import-markdown"
+              class="drawer-item"
+              data-testid="nav-import-markdown"
+            >
+              <span>Import Markdown…</span>
+            </button>
+            <button
+              type="button"
+              id="nav-export-markdown"
+              class="drawer-item"
+              data-testid="nav-export-markdown"
+            >
+              <span>Export Markdown</span>
+              <span class="drawer-item-meta">Copy</span>
+            </button>
+          </div>`
+            : ''
+        }
+
         <div class="drawer-section">
           <div class="drawer-section-label">Manage</div>
           <button
@@ -654,124 +833,261 @@ function renderNavDrawer(hasCalendar: boolean): string {
   `;
 }
 
+function ensureAppShell(): void {
+  if (shellMounted) return;
+  shellMounted = true;
+  appRoot!.innerHTML = `
+    <div class="app-shell">
+      <div id="header-slot"></div>
+      <div id="offline-slot"></div>
+      <main class="main-content" id="main-slot"></main>
+      <div id="drawer-slot"></div>
+      <div id="modal-slot"></div>
+    </div>
+  `;
+  headerSlot = appRoot!.querySelector<HTMLDivElement>('#header-slot');
+  offlineSlot = appRoot!.querySelector<HTMLDivElement>('#offline-slot');
+  mainSlot = appRoot!.querySelector<HTMLElement>('#main-slot');
+  drawerSlot = appRoot!.querySelector<HTMLDivElement>('#drawer-slot');
+  modalSlot = appRoot!.querySelector<HTMLDivElement>('#modal-slot');
+}
+
 function render(): void {
+  ensureAppShell();
+
   const hasCalendar = Boolean(state.credentials?.calendarHref);
   const editingTask = state.editingUid
     ? state.tasks.find((t) => t.uid === state.editingUid)
     : undefined;
 
-  const mainContent =
-    state.tab === 'list' && hasCalendar
-      ? renderListView({
-          tasks: state.tasks,
-          categoryOrder: state.categoryOrder,
-          conflicts: state.conflicts,
-          hideCompleted: state.hideCompleted,
-          focusedUid: state.focusedUid,
-          promptApiAvailability: state.promptApiAvailability,
-          autoCategorizeProgress: state.autoCategorizeProgress,
-        })
-      : state.tab === 'categories'
-        ? renderCategoryManager({
-            categories: state.categoryOrder,
-            renamingIndex: state.renamingCategoryIndex,
-            calendarName: getActiveCalendarName(),
-          })
-        : renderSettingsView({
-            credentials: state.credentials,
-            calendars: state.calendars,
-            connectionStatus: state.statusMessage,
-            connectionState: state.connectionState,
-            autoCategorize: state.autoCategorize,
-            promptApiAvailability: state.promptApiAvailability,
-            missingConfigPath: state.missingConfigPath,
-            creatingConfig: state.creatingConfig,
-          });
-
-  appRoot!.innerHTML = `
-    <div class="app-shell">
-      <header class="app-header">
-        <div class="header-left">
-          <button
-            type="button"
-            id="menu-toggle-btn"
-            class="menu-btn"
-            data-testid="menu-toggle-btn"
-            aria-label="Open menu"
-            aria-expanded="${state.drawerOpen ? 'true' : 'false'}"
-          >
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M3 5.5H17M3 10H17M3 14.5H17" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-            </svg>
-          </button>
-          ${renderHeaderTitle(hasCalendar)}
-        </div>
-        <div class="header-right">
-          ${state.pendingCount > 0 ? `<span class="pending-badge" data-testid="pending-badge">${state.pendingCount} pending</span>` : ''}
-          ${renderHeaderStatus(hasCalendar)}
-        </div>
-      </header>
-      ${
-        !state.isOnline
-          ? '<div class="offline-banner" role="status" data-testid="offline-banner">You are offline. Changes are saved locally and will sync when you reconnect.</div>'
-          : ''
-      }
-      <main class="main-content">
-        ${mainContent}
-      </main>
-      ${state.drawerOpen ? renderNavDrawer(hasCalendar) : ''}
-      ${state.addingTask && hasCalendar ? renderAddTaskModal({ categoryOrder: state.categoryOrder }) : ''}
-      ${
-        editingTask
-          ? renderTaskEditor({
-              task: editingTask,
-              categoryOrder: state.categoryOrder,
-              confirmingDelete: state.confirmingDelete,
-            })
-          : ''
-      }
-    </div>
+  // 1. Header & offline banner
+  headerSlot!.innerHTML = `
+    <header class="app-header">
+      <div class="header-left">
+        <button
+          type="button"
+          id="menu-toggle-btn"
+          class="menu-btn"
+          data-testid="menu-toggle-btn"
+          aria-label="Open menu"
+          aria-expanded="${state.drawerOpen ? 'true' : 'false'}"
+        >
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3 5.5H17M3 10H17M3 14.5H17" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </button>
+        ${renderHeaderTitle(hasCalendar)}
+      </div>
+      <div class="header-right">
+        ${state.pendingCount > 0 ? `<span class="pending-badge" data-testid="pending-badge">${state.pendingCount} pending</span>` : ''}
+        ${renderHeaderStatus(hasCalendar)}
+      </div>
+    </header>
   `;
+  bindHeaderEvents();
 
-  bindEvents();
-  if (state.addingTask) {
-    appRoot!.querySelector<HTMLInputElement>('#quick-add-summary')?.focus();
-  } else if (state.focusedUid) {
-    const inlineInput = appRoot!.querySelector<HTMLInputElement>(
-      `input[data-inline-uid="${CSS.escape(state.focusedUid)}"]`,
-    );
-    if (inlineInput && document.activeElement !== inlineInput) {
-      inlineInput.focus();
-      const len = inlineInput.value.length;
-      inlineInput.setSelectionRange(len, len);
+  offlineSlot!.innerHTML = !state.isOnline
+    ? '<div class="offline-banner" role="status" data-testid="offline-banner">You are offline. Changes are saved locally and will sync when you reconnect.</div>'
+    : '';
+
+  // 2. Main content — List tab preserves #inline-add-slot DOM node across updates!
+  const mainMode =
+    state.tab === 'list' && hasCalendar
+      ? 'list'
+      : state.tab === 'categories'
+        ? 'categories'
+        : 'settings';
+
+  if (mainMode === 'list') {
+    const listProps = {
+      tasks: state.tasks,
+      categoryOrder: state.categoryOrder,
+      conflicts: state.conflicts,
+      hideCompleted: state.hideCompleted,
+      focusedUid: state.focusedUid,
+      promptApiAvailability: state.promptApiAvailability,
+      autoCategorizeProgress: state.autoCategorizeProgress,
+      feedbackMessage: state.feedbackMessage,
+    };
+
+    if (renderedMainMode !== 'list') {
+      mainSlot!.innerHTML = renderListShell(state.categoryOrder);
+      renderedMainMode = 'list';
+      renderedCategoryKey = state.categoryOrder.join('\0');
+      bindPersistentListShellEvents();
+    } else {
+      // Only update category <select> options if categoryOrder changed, preserving selection & input text
+      const nextCategoryKey = state.categoryOrder.join('\0');
+      if (nextCategoryKey !== renderedCategoryKey) {
+        const catSelect = mainSlot!.querySelector<HTMLSelectElement>('#inline-add-category');
+        if (catSelect) {
+          const prevVal = catSelect.value;
+          catSelect.innerHTML = renderInlineAddCategoryOptions(state.categoryOrder);
+          if (state.categoryOrder.includes(prevVal)) {
+            catSelect.value = prevVal;
+          }
+        }
+        renderedCategoryKey = nextCategoryKey;
+      }
+    }
+
+    // Snapshot any live inline-edit draft BEFORE updating #task-groups-slot so background
+    // auto-categorization or sync never discards unsaved typing or cursor position!
+    let preservedInlineDraft: {
+      uid: string;
+      value: string;
+      selectionStart: number | null;
+      selectionEnd: number | null;
+      wasFocused: boolean;
+    } | null = null;
+    if (state.focusedUid) {
+      const liveInput = mainSlot!.querySelector<HTMLInputElement>(
+        `input[data-inline-uid="${CSS.escape(state.focusedUid)}"]`,
+      );
+      if (liveInput) {
+        preservedInlineDraft = {
+          uid: state.focusedUid,
+          value: liveInput.value,
+          selectionStart: liveInput.selectionStart,
+          selectionEnd: liveInput.selectionEnd,
+          wasFocused: document.activeElement === liveInput,
+        };
+      }
+    }
+
+    const toolbarSlot = mainSlot!.querySelector<HTMLDivElement>('#list-toolbar-slot');
+    const bannersSlot = mainSlot!.querySelector<HTMLDivElement>('#list-banners-slot');
+    const groupsSlot = mainSlot!.querySelector<HTMLDivElement>('#task-groups-slot');
+
+    if (toolbarSlot) {
+      toolbarSlot.innerHTML = renderListToolbar(listProps);
+      bindListToolbarEvents(toolbarSlot);
+    }
+    if (bannersSlot) {
+      bannersSlot.innerHTML = renderListBanners(listProps);
+      bindListBannerEvents(bannersSlot);
+    }
+    if (groupsSlot) {
+      groupsSlot.innerHTML = renderTaskGroups(listProps);
+      bindTaskGroupEvents(groupsSlot);
+
+      if (state.focusedUid) {
+        const inlineInput = groupsSlot.querySelector<HTMLInputElement>(
+          `input[data-inline-uid="${CSS.escape(state.focusedUid)}"]`,
+        );
+        if (inlineInput) {
+          if (preservedInlineDraft && preservedInlineDraft.uid === state.focusedUid) {
+            inlineInput.value = preservedInlineDraft.value;
+            if (preservedInlineDraft.wasFocused) {
+              inlineInput.focus();
+              if (
+                preservedInlineDraft.selectionStart !== null &&
+                preservedInlineDraft.selectionEnd !== null
+              ) {
+                inlineInput.setSelectionRange(
+                  preservedInlineDraft.selectionStart,
+                  preservedInlineDraft.selectionEnd,
+                );
+              }
+            }
+          } else if (document.activeElement !== inlineInput) {
+            inlineInput.focus();
+            const len = inlineInput.value.length;
+            inlineInput.setSelectionRange(len, len);
+          }
+        }
+      }
+    }
+  } else if (mainMode === 'categories') {
+    renderedMainMode = 'categories';
+    mainSlot!.innerHTML = renderCategoryManager({
+      categories: state.categoryOrder,
+      renamingIndex: state.renamingCategoryIndex,
+      calendarName: getActiveCalendarName(),
+    });
+    bindCategoryManagerEvents();
+  } else {
+    renderedMainMode = 'settings';
+    mainSlot!.innerHTML = renderSettingsView({
+      credentials: state.credentials,
+      calendars: state.calendars,
+      connectionStatus: state.statusMessage,
+      connectionState: state.connectionState,
+      autoCategorize: state.autoCategorize,
+      promptApiAvailability: state.promptApiAvailability,
+      missingConfigPath: state.missingConfigPath,
+      creatingConfig: state.creatingConfig,
+    });
+    bindSettingsEvents();
+  }
+
+  // 3. Side drawer
+  drawerSlot!.innerHTML = state.drawerOpen ? renderNavDrawer(hasCalendar) : '';
+  if (state.drawerOpen) {
+    bindDrawerEvents();
+  }
+
+  // 4. Modals — skip replacing #modal-slot if the exact same modal is already open!
+  const nextModalKey = state.addingTask && hasCalendar
+    ? 'add-task'
+    : state.importingMarkdown
+      ? 'import'
+      : editingTask
+        ? `editor:${editingTask.uid}:${state.confirmingDelete ? '1' : '0'}`
+        : '';
+
+  if (nextModalKey !== renderedModalKey) {
+    renderedModalKey = nextModalKey;
+    if (state.addingTask && hasCalendar) {
+      modalSlot!.innerHTML = renderAddTaskModal({ categoryOrder: state.categoryOrder });
+      bindAddTaskModalEvents();
+      modalSlot!.querySelector<HTMLInputElement>('#modal-add-summary')?.focus();
+    } else if (state.importingMarkdown) {
+      modalSlot!.innerHTML = renderImportMarkdownModal();
+      bindImportModalEvents();
+      modalSlot!.querySelector<HTMLTextAreaElement>('#import-markdown-input')?.focus();
+    } else if (editingTask) {
+      modalSlot!.innerHTML = renderTaskEditor({
+        task: editingTask,
+        categoryOrder: state.categoryOrder,
+        confirmingDelete: state.confirmingDelete,
+      });
+      bindTaskEditorEvents();
+    } else {
+      modalSlot!.innerHTML = '';
     }
   }
 }
 
-function bindEvents(): void {
-  // Header: open/close side drawer
-  const openDrawer = () => {
-    state.drawerOpen = true;
-    render();
-  };
-  const closeDrawer = () => {
-    state.drawerOpen = false;
-    render();
-  };
-
-  appRoot!
+function bindHeaderEvents(): void {
+  headerSlot!
     .querySelector<HTMLButtonElement>('#menu-toggle-btn')
     ?.addEventListener('click', () => {
       state.drawerOpen = !state.drawerOpen;
       render();
     });
-  appRoot!
+  headerSlot!
     .querySelector<HTMLButtonElement>('#header-title-btn')
-    ?.addEventListener('click', openDrawer);
-  appRoot!
+    ?.addEventListener('click', () => {
+      state.drawerOpen = true;
+      render();
+    });
+  headerSlot!
+    .querySelector<HTMLButtonElement>('#sync-now-btn')
+    ?.addEventListener('click', () => {
+      void runSync({ force: true });
+    });
+}
+
+function bindDrawerEvents(): void {
+  const closeDrawer = () => {
+    state.drawerOpen = false;
+    render();
+  };
+  drawerSlot!
     .querySelector<HTMLButtonElement>('#drawer-close-btn')
     ?.addEventListener('click', closeDrawer);
-  appRoot!
+  drawerSlot!
     .querySelector<HTMLDivElement>('#drawer-backdrop')
     ?.addEventListener('click', (event) => {
       if (event.target === event.currentTarget) {
@@ -779,7 +1095,7 @@ function bindEvents(): void {
       }
     });
 
-  appRoot!
+  drawerSlot!
     .querySelectorAll<HTMLButtonElement>('[data-switch-calendar]')
     .forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -798,8 +1114,23 @@ function bindEvents(): void {
       });
     });
 
-  // Navigation items inside drawer
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
+  drawerSlot!
+    .querySelector<HTMLButtonElement>('#nav-import-markdown')
+    ?.addEventListener('click', () => {
+      state.drawerOpen = false;
+      state.tab = 'list';
+      state.importingMarkdown = true;
+      state.feedbackMessage = null;
+      render();
+    });
+
+  drawerSlot!
+    .querySelector<HTMLButtonElement>('#nav-export-markdown')
+    ?.addEventListener('click', () => {
+      void handleExportMarkdown();
+    });
+
+  drawerSlot!.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const next = btn.dataset.tab as ActiveTab;
       if (!next) return;
@@ -812,26 +1143,66 @@ function bindEvents(): void {
       }
     });
   });
+}
 
-  // Floating + button & New Task modal
-  appRoot!
+function bindPersistentListShellEvents(): void {
+  // Inline quick-add form: pressing Enter or clicking Add creates the task and keeps
+  // focus right in the input for rapid multi-item entry without touching its DOM node!
+  const inlineAddForm = mainSlot!.querySelector<HTMLFormElement>('#inline-add-form');
+  inlineAddForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!syncEngine || !state.credentials?.calendarHref) return;
+    const summaryInput = inlineAddForm.querySelector<HTMLInputElement>('#inline-add-summary');
+    const categorySelect = inlineAddForm.querySelector<HTMLSelectElement>('#inline-add-category');
+    if (!summaryInput) return;
+
+    const summary = summaryInput.value.trim();
+    const category = categorySelect?.value.trim() ?? '';
+    if (!summary) return;
+
+    // Clear immediately and keep focus in the same input DOM node so the user can
+    // keep typing their next item right away without losing keystrokes!
+    summaryInput.value = '';
+    summaryInput.focus();
+    state.feedbackMessage = null;
+
+    const created = await syncEngine.createTask(state.credentials.calendarHref, {
+      summary,
+      categories: category ? [category] : [],
+    });
+    await refreshLocalState();
+    render();
+
+    // Sync and auto-categorize asynchronously in the background without blocking typing
+    void flushOrScheduleSync().then(() => {
+      if (!category && state.autoCategorize) {
+        attemptedAutoCategorizeUids.delete(created.uid);
+        void maybeAutoCategorize(false);
+      }
+    });
+  });
+
+  // Floating + button opens the full Add Task modal (with notes & priority)
+  mainSlot!
     .querySelector<HTMLButtonElement>('#add-task-fab')
     ?.addEventListener('click', () => {
       state.addingTask = true;
       render();
     });
+}
 
+function bindAddTaskModalEvents(): void {
   const closeAddTaskModal = () => {
     state.addingTask = false;
     render();
   };
-  appRoot!
+  modalSlot!
     .querySelector<HTMLButtonElement>('#add-task-cancel')
     ?.addEventListener('click', closeAddTaskModal);
-  appRoot!
+  modalSlot!
     .querySelector<HTMLButtonElement>('#add-task-close-x')
     ?.addEventListener('click', closeAddTaskModal);
-  appRoot!
+  modalSlot!
     .querySelector<HTMLDivElement>('#add-task-backdrop')
     ?.addEventListener('click', (event) => {
       if (event.target === event.currentTarget) {
@@ -839,138 +1210,40 @@ function bindEvents(): void {
       }
     });
 
-  // Manual sync button
-  appRoot!.querySelector<HTMLButtonElement>('#sync-now-btn')?.addEventListener('click', () => {
-    void runSync({ force: true });
-  });
-
-  // Settings: auth form
-  const authForm = appRoot!.querySelector<HTMLFormElement>('#auth-form');
-  authForm?.addEventListener('submit', async (event) => {
+  const modalForm = modalSlot!.querySelector<HTMLFormElement>('#add-task-modal-form');
+  modalForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const formData = new FormData(authForm);
-    const configPath = String(formData.get('configPath') ?? '').trim();
-    const credentials: Credentials = {
-      baseUrl: String(formData.get('baseUrl') ?? '').trim(),
-      username: String(formData.get('username') ?? '').trim(),
-      appPassword: String(formData.get('appPassword') ?? ''),
-      ...(configPath ? { configPath } : {}),
-    };
-    state.credentials = credentials;
-    await saveCredentials(credentials);
-    syncEngine = createEngine(credentials);
-    await discoverCalendars(credentials);
-  });
-
-  // Settings: logout
-  appRoot!.querySelector<HTMLButtonElement>('#logout')?.addEventListener('click', async () => {
-    autoCategorizeAbort?.abort();
-    autoCategorizeAbort = null;
-    attemptedAutoCategorizeUids.clear();
-    await clearCredentials();
-    syncEngine = null;
-    state.credentials = undefined;
-    state.calendars = [];
-    state.tasks = [];
-    state.conflicts = [];
-    state.pendingCount = 0;
-    state.editingUid = null;
-    state.focusedUid = null;
-    state.autoCategorize = false;
-    state.autoCategorizeProgress = null;
-    state.missingConfigPath = null;
-    state.creatingConfig = false;
-    state.drawerOpen = false;
+    if (!syncEngine || !state.credentials?.calendarHref) return;
+    const formData = new FormData(modalForm);
+    const summary = String(formData.get('summary') ?? '').trim();
+    const category = String(formData.get('category') ?? '').trim();
+    const description = String(formData.get('description') ?? '').trim();
+    const priority = parseInt(String(formData.get('priority') ?? '0'), 10);
+    if (!summary) return;
     state.addingTask = false;
-    state.connectionState = 'idle';
-    state.statusMessage = 'Credentials and local cache cleared.';
-    state.tab = 'settings';
-    state.categoryOrder = await loadCategoryOrder();
-    render();
+    state.feedbackMessage = null;
+    const created = await syncEngine.createTask(state.credentials.calendarHref, {
+      summary,
+      categories: category ? [category] : [],
+      ...(description ? { description } : {}),
+      ...(priority && !isNaN(priority) ? { priority } : {}),
+    });
+    await flushOrScheduleSync();
+    if (!category && state.autoCategorize) {
+      attemptedAutoCategorizeUids.delete(created.uid);
+      void maybeAutoCategorize(false);
+    }
   });
+}
 
-  // Settings: create missing config JSON file on Nextcloud
-  appRoot!
-    .querySelector<HTMLButtonElement>('#create-config-btn')
-    ?.addEventListener('click', async () => {
-      if (!state.credentials?.configPath || state.creatingConfig) return;
-      const targetPath = state.credentials.configPath.trim();
-      state.creatingConfig = true;
-      state.statusMessage = `Creating ${targetPath}…`;
-      render();
-
-      try {
-        const calHref = state.credentials.calendarHref;
-        await createRemoteConfig(state.credentials, {
-          categories: state.categoryOrder.slice(),
-          ...(calHref
-            ? {
-                defaultCalendarHref: calHref,
-                categoriesByCalendar: { [calHref]: state.categoryOrder.slice() },
-              }
-            : {}),
-        });
-        state.creatingConfig = false;
-        state.missingConfigPath = null;
-        state.statusMessage = `Created ${targetPath} on Nextcloud.`;
-        render();
-      } catch (error) {
-        state.creatingConfig = false;
-        state.statusMessage =
-          error instanceof Error
-            ? `Failed to create ${targetPath}: ${error.message}`
-            : `Failed to create ${targetPath}.`;
-        render();
-      }
-    });
-
-  appRoot!
-    .querySelector<HTMLButtonElement>('#dismiss-missing-config')
-    ?.addEventListener('click', () => {
-      state.missingConfigPath = null;
-      render();
-    });
-
-  // Settings: calendar picker
-  const calForm = appRoot!.querySelector<HTMLFormElement>('#calendar-form');
-  calForm?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (!state.credentials) return;
-    const formData = new FormData(calForm);
-    const calendarHref = String(formData.get('calendarHref') ?? '');
-    if (!calendarHref) return;
-    await switchCalendar(calendarHref, { forceSync: true, openListTab: true });
-  });
-
-  // Settings: auto-categorize toggle
-  appRoot!
-    .querySelector<HTMLInputElement>('#toggle-auto-categorize')
-    ?.addEventListener('change', async (event) => {
-      const enabled = (event.currentTarget as HTMLInputElement).checked;
-      state.autoCategorize = enabled;
-      await saveAutoCategorize(enabled);
-      if (enabled) {
-        attemptedAutoCategorizeUids.clear();
-      } else {
-        autoCategorizeAbort?.abort();
-      }
-      render();
-    });
-
-  // List: manual auto-categorize & stop buttons
-  appRoot!
+function bindListToolbarEvents(toolbarSlot: HTMLElement): void {
+  toolbarSlot
     .querySelector<HTMLButtonElement>('#run-auto-categorize')
     ?.addEventListener('click', () => {
       void maybeAutoCategorize(true);
     });
-  appRoot!
-    .querySelector<HTMLButtonElement>('#stop-auto-categorize')
-    ?.addEventListener('click', () => {
-      autoCategorizeAbort?.abort();
-    });
 
-  // List: clear all completed tasks
-  appRoot!
+  toolbarSlot
     .querySelector<HTMLButtonElement>('#clear-completed-btn')
     ?.addEventListener('click', async () => {
       if (!syncEngine) return;
@@ -985,99 +1258,29 @@ function bindEvents(): void {
       await flushOrScheduleSync();
     });
 
-  // List: hide completed toggle
-  appRoot!
+  toolbarSlot
     .querySelector<HTMLInputElement>('#toggle-hide-completed')
     ?.addEventListener('change', (event) => {
       state.hideCompleted = (event.currentTarget as HTMLInputElement).checked;
       render();
     });
+}
 
-  // List: add-task modal form
-  const quickAddForm = appRoot!.querySelector<HTMLFormElement>('#quick-add-form');
-  quickAddForm?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (!syncEngine || !state.credentials?.calendarHref) return;
-    const formData = new FormData(quickAddForm);
-    const summary = String(formData.get('summary') ?? '').trim();
-    const category = String(formData.get('category') ?? '').trim();
-    const description = String(formData.get('description') ?? '').trim();
-    if (!summary) return;
-    state.addingTask = false;
-    const created = await syncEngine.createTask(state.credentials.calendarHref, {
-      summary,
-      categories: category ? [category] : [],
-      ...(description ? { description } : {}),
+function bindListBannerEvents(bannersSlot: HTMLElement): void {
+  bannersSlot
+    .querySelector<HTMLButtonElement>('#stop-auto-categorize')
+    ?.addEventListener('click', () => {
+      autoCategorizeAbort?.abort();
     });
-    await flushOrScheduleSync();
-    if (!category && state.autoCategorize) {
-      attemptedAutoCategorizeUids.delete(created.uid);
-      void maybeAutoCategorize(false);
-    }
-  });
 
-  // List: toggle completion checkboxes (only checkbox toggles completion)
-  appRoot!.querySelectorAll<HTMLInputElement>('[data-toggle-uid]').forEach((checkbox) => {
-    checkbox.addEventListener('change', async () => {
-      const uid = checkbox.dataset.toggleUid;
-      if (!uid || !syncEngine) return;
-      await syncEngine.toggleTask(uid, checkbox.checked);
-      await flushOrScheduleSync();
-    });
-  });
-
-  // List: tap task body to focus inline edit & reveal Edit / Delete actions
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-focus-uid]').forEach((btn) => {
-    btn.addEventListener('click', async (event) => {
-      event.stopPropagation();
-      const uid = btn.dataset.focusUid ?? null;
-      if (!uid) return;
-      if (state.focusedUid && state.focusedUid !== uid) {
-        await commitInlineEdit(state.focusedUid);
-      }
-      state.focusedUid = uid;
+  bannersSlot
+    .querySelector<HTMLButtonElement>('#dismiss-feedback')
+    ?.addEventListener('click', () => {
+      state.feedbackMessage = null;
       render();
     });
-  });
 
-  // List: inline title editing (Enter saves & blurs)
-  appRoot!.querySelectorAll<HTMLInputElement>('[data-inline-uid]').forEach((input) => {
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        void commitInlineEditAndBlur();
-      }
-    });
-  });
-
-  // List: open full editor from focused row
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-edit-uid]').forEach((btn) => {
-    btn.addEventListener('click', async (event) => {
-      event.stopPropagation();
-      const uid = btn.dataset.editUid ?? null;
-      if (!uid) return;
-      await commitInlineEdit(uid);
-      state.focusedUid = null;
-      state.editingUid = uid;
-      state.confirmingDelete = false;
-      render();
-    });
-  });
-
-  // List: one-tap delete from focused row
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-delete-uid]').forEach((btn) => {
-    btn.addEventListener('click', async (event) => {
-      event.stopPropagation();
-      const uid = btn.dataset.deleteUid;
-      if (!uid || !syncEngine) return;
-      state.focusedUid = null;
-      await syncEngine.deleteTask(uid);
-      await flushOrScheduleSync();
-    });
-  });
-
-  // List: conflict resolution buttons
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-resolve-conflict]').forEach((btn) => {
+  bannersSlot.querySelectorAll<HTMLButtonElement>('[data-resolve-conflict]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const choice = btn.dataset.resolveConflict as 'local' | 'server';
       const uid = btn.dataset.uid;
@@ -1091,9 +1294,124 @@ function bindEvents(): void {
       render();
     });
   });
+}
 
-  // Task editor modal
-  const editorForm = appRoot!.querySelector<HTMLFormElement>('#task-editor-form');
+function bindTaskGroupEvents(groupsSlot: HTMLElement): void {
+  groupsSlot.querySelectorAll<HTMLInputElement>('[data-toggle-uid]').forEach((checkbox) => {
+    checkbox.addEventListener('change', async () => {
+      const uid = checkbox.dataset.toggleUid;
+      if (!uid || !syncEngine) return;
+      await syncEngine.toggleTask(uid, checkbox.checked);
+      await flushOrScheduleSync();
+    });
+  });
+
+  groupsSlot.querySelectorAll<HTMLButtonElement>('[data-focus-uid]').forEach((btn) => {
+    btn.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const uid = btn.dataset.focusUid ?? null;
+      if (!uid) return;
+      if (state.focusedUid && state.focusedUid !== uid) {
+        await commitInlineEdit(state.focusedUid);
+      }
+      state.focusedUid = uid;
+      render();
+    });
+  });
+
+  groupsSlot.querySelectorAll<HTMLInputElement>('[data-inline-uid]').forEach((input) => {
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void commitInlineEditAndBlur();
+      }
+    });
+  });
+
+  groupsSlot.querySelectorAll<HTMLButtonElement>('[data-edit-uid]').forEach((btn) => {
+    btn.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const uid = btn.dataset.editUid ?? null;
+      if (!uid) return;
+      await commitInlineEdit(uid);
+      state.focusedUid = null;
+      state.editingUid = uid;
+      state.confirmingDelete = false;
+      render();
+    });
+  });
+
+  groupsSlot.querySelectorAll<HTMLButtonElement>('[data-delete-uid]').forEach((btn) => {
+    btn.addEventListener('click', async (event) => {
+      event.stopPropagation();
+      const uid = btn.dataset.deleteUid;
+      if (!uid || !syncEngine) return;
+      state.focusedUid = null;
+      await syncEngine.deleteTask(uid);
+      await flushOrScheduleSync();
+    });
+  });
+}
+
+function bindImportModalEvents(): void {
+  const closeImport = () => {
+    state.importingMarkdown = false;
+    render();
+  };
+  modalSlot!
+    .querySelector<HTMLButtonElement>('#import-close-x')
+    ?.addEventListener('click', closeImport);
+  modalSlot!
+    .querySelector<HTMLButtonElement>('#import-cancel-btn')
+    ?.addEventListener('click', closeImport);
+  modalSlot!
+    .querySelector<HTMLDivElement>('#import-backdrop')
+    ?.addEventListener('click', (event) => {
+      if (event.target === event.currentTarget) {
+        closeImport();
+      }
+    });
+
+  const textarea = modalSlot!.querySelector<HTMLTextAreaElement>('#import-markdown-input');
+  const preview = modalSlot!.querySelector<HTMLParagraphElement>('#import-preview');
+  const addBtn = modalSlot!.querySelector<HTMLButtonElement>('#import-add-btn');
+  const replaceBtn = modalSlot!.querySelector<HTMLButtonElement>('#import-replace-btn');
+
+  const updatePreview = () => {
+    const raw = textarea?.value ?? '';
+    const parsed = parseMarkdownTasks(raw);
+    const hasItems = parsed.length > 0;
+    if (addBtn) addBtn.disabled = !hasItems;
+    if (replaceBtn) replaceBtn.disabled = !hasItems;
+    if (!preview) return;
+    if (!raw.trim()) {
+      preview.textContent =
+        'Paste checkboxes (- [ ] Item). Optional top-level bullets with indented sublists set categories.';
+      return;
+    }
+    if (!hasItems) {
+      preview.textContent = 'No Markdown checkboxes (- [ ] Item) found yet.';
+      return;
+    }
+    const categories = new Set(parsed.map((p) => p.category).filter(Boolean));
+    const catNote =
+      categories.size > 0
+        ? ` across ${categories.size} ${categories.size === 1 ? 'category' : 'categories'}`
+        : '';
+    preview.textContent = `Ready to import ${parsed.length} ${parsed.length === 1 ? 'item' : 'items'}${catNote}. Existing matching items will be preserved.`;
+  };
+
+  textarea?.addEventListener('input', updatePreview);
+  addBtn?.addEventListener('click', () => {
+    void handleImportMarkdown(textarea?.value ?? '', 'add');
+  });
+  replaceBtn?.addEventListener('click', () => {
+    void handleImportMarkdown(textarea?.value ?? '', 'replace');
+  });
+}
+
+function bindTaskEditorEvents(): void {
+  const editorForm = modalSlot!.querySelector<HTMLFormElement>('#task-editor-form');
   editorForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const uid = editorForm.dataset.uid;
@@ -1128,18 +1446,18 @@ function bindEvents(): void {
     state.confirmingDelete = false;
     render();
   };
-  appRoot!.querySelector('#editor-cancel')?.addEventListener('click', closeEditor);
-  appRoot!.querySelector('#editor-cancel-x')?.addEventListener('click', closeEditor);
+  modalSlot!.querySelector('#editor-cancel')?.addEventListener('click', closeEditor);
+  modalSlot!.querySelector('#editor-cancel-x')?.addEventListener('click', closeEditor);
 
-  appRoot!.querySelector('#editor-delete')?.addEventListener('click', () => {
+  modalSlot!.querySelector('#editor-delete')?.addEventListener('click', () => {
     state.confirmingDelete = true;
     render();
   });
-  appRoot!.querySelector('#editor-delete-abort')?.addEventListener('click', () => {
+  modalSlot!.querySelector('#editor-delete-abort')?.addEventListener('click', () => {
     state.confirmingDelete = false;
     render();
   });
-  appRoot!.querySelector('#editor-delete-confirm')?.addEventListener('click', async () => {
+  modalSlot!.querySelector('#editor-delete-confirm')?.addEventListener('click', async () => {
     if (!state.editingUid || !syncEngine) return;
     const uid = state.editingUid;
     state.editingUid = null;
@@ -1147,9 +1465,123 @@ function bindEvents(): void {
     await syncEngine.deleteTask(uid);
     await flushOrScheduleSync();
   });
+}
 
-  // Category manager
-  const addCategoryForm = appRoot!.querySelector<HTMLFormElement>('#add-category-form');
+function bindSettingsEvents(): void {
+  const authForm = mainSlot!.querySelector<HTMLFormElement>('#auth-form');
+  authForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const formData = new FormData(authForm);
+    const configPath = String(formData.get('configPath') ?? '').trim();
+    const credentials: Credentials = {
+      baseUrl: String(formData.get('baseUrl') ?? '').trim(),
+      username: String(formData.get('username') ?? '').trim(),
+      appPassword: String(formData.get('appPassword') ?? ''),
+      ...(configPath ? { configPath } : {}),
+    };
+    state.credentials = credentials;
+    await saveCredentials(credentials);
+    syncEngine = createEngine(credentials);
+    await discoverCalendars(credentials);
+  });
+
+  mainSlot!.querySelector<HTMLButtonElement>('#logout')?.addEventListener('click', async () => {
+    autoCategorizeAbort?.abort();
+    autoCategorizeAbort = null;
+    autoCategorizeQueued = false;
+    attemptedAutoCategorizeUids.clear();
+    await clearCredentials();
+    syncEngine = null;
+    state.credentials = undefined;
+    state.calendars = [];
+    state.tasks = [];
+    state.conflicts = [];
+    state.pendingCount = 0;
+    state.editingUid = null;
+    state.focusedUid = null;
+    state.autoCategorize = false;
+    state.autoCategorizeProgress = null;
+    state.missingConfigPath = null;
+    state.creatingConfig = false;
+    state.drawerOpen = false;
+    state.addingTask = false;
+    state.importingMarkdown = false;
+    state.feedbackMessage = null;
+    state.connectionState = 'idle';
+    state.statusMessage = 'Credentials and local cache cleared.';
+    state.tab = 'settings';
+    state.categoryOrder = await loadCategoryOrder();
+    render();
+  });
+
+  mainSlot!
+    .querySelector<HTMLButtonElement>('#create-config-btn')
+    ?.addEventListener('click', async () => {
+      if (!state.credentials?.configPath || state.creatingConfig) return;
+      const targetPath = state.credentials.configPath.trim();
+      state.creatingConfig = true;
+      state.statusMessage = `Creating ${targetPath}…`;
+      render();
+
+      try {
+        const calHref = state.credentials.calendarHref;
+        await createRemoteConfig(state.credentials, {
+          categories: state.categoryOrder.slice(),
+          ...(calHref
+            ? {
+                defaultCalendarHref: calHref,
+                categoriesByCalendar: { [calHref]: state.categoryOrder.slice() },
+              }
+            : {}),
+        });
+        state.creatingConfig = false;
+        state.missingConfigPath = null;
+        state.statusMessage = `Created ${targetPath} on Nextcloud.`;
+        render();
+      } catch (error) {
+        state.creatingConfig = false;
+        state.statusMessage =
+          error instanceof Error
+            ? `Failed to create ${targetPath}: ${error.message}`
+            : `Failed to create ${targetPath}.`;
+        render();
+      }
+    });
+
+  mainSlot!
+    .querySelector<HTMLButtonElement>('#dismiss-missing-config')
+    ?.addEventListener('click', () => {
+      state.missingConfigPath = null;
+      render();
+    });
+
+  const calForm = mainSlot!.querySelector<HTMLFormElement>('#calendar-form');
+  calForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!state.credentials) return;
+    const formData = new FormData(calForm);
+    const calendarHref = String(formData.get('calendarHref') ?? '');
+    if (!calendarHref) return;
+    await switchCalendar(calendarHref, { forceSync: true, openListTab: true });
+  });
+
+  mainSlot!
+    .querySelector<HTMLInputElement>('#toggle-auto-categorize')
+    ?.addEventListener('change', async (event) => {
+      const enabled = (event.currentTarget as HTMLInputElement).checked;
+      state.autoCategorize = enabled;
+      await saveAutoCategorize(enabled);
+      if (enabled) {
+        attemptedAutoCategorizeUids.clear();
+      } else {
+        autoCategorizeAbort?.abort();
+      }
+      render();
+    });
+}
+
+function bindCategoryManagerEvents(): void {
+  const addCategoryForm = mainSlot!.querySelector<HTMLFormElement>('#add-category-form');
   addCategoryForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const formData = new FormData(addCategoryForm);
@@ -1160,7 +1592,7 @@ function bindEvents(): void {
     }
   });
 
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-move-up]').forEach((btn) => {
+  mainSlot!.querySelectorAll<HTMLButtonElement>('[data-move-up]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const idx = Number(btn.dataset.moveUp);
       if (idx <= 0 || idx >= state.categoryOrder.length) return;
@@ -1170,7 +1602,7 @@ function bindEvents(): void {
     });
   });
 
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-move-down]').forEach((btn) => {
+  mainSlot!.querySelectorAll<HTMLButtonElement>('[data-move-down]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const idx = Number(btn.dataset.moveDown);
       if (idx < 0 || idx >= state.categoryOrder.length - 1) return;
@@ -1180,21 +1612,21 @@ function bindEvents(): void {
     });
   });
 
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-start-rename]').forEach((btn) => {
+  mainSlot!.querySelectorAll<HTMLButtonElement>('[data-start-rename]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.renamingCategoryIndex = Number(btn.dataset.startRename);
       render();
     });
   });
 
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-rename-cancel]').forEach((btn) => {
+  mainSlot!.querySelectorAll<HTMLButtonElement>('[data-rename-cancel]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.renamingCategoryIndex = null;
       render();
     });
   });
 
-  appRoot!.querySelectorAll<HTMLFormElement>('.rename-category-form').forEach((form) => {
+  mainSlot!.querySelectorAll<HTMLFormElement>('.rename-category-form').forEach((form) => {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const idx = Number(form.dataset.renameIndex);
@@ -1207,7 +1639,7 @@ function bindEvents(): void {
     });
   });
 
-  appRoot!.querySelectorAll<HTMLButtonElement>('[data-delete-category]').forEach((btn) => {
+  mainSlot!.querySelectorAll<HTMLButtonElement>('[data-delete-category]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const idx = Number(btn.dataset.deleteCategory);
       const next = state.categoryOrder.filter((_, i) => i !== idx);
