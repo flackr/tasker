@@ -152,6 +152,7 @@ This document tracks all planned work towards building the complete tasker ecosy
 ---
 
 - [x] Inline rapid-fire task creation in PWA (Enter adds & keeps typing) with persistent DOM slots so background auto-categorization and sync never wipe out typed text or open modals
+- [x] Create new CalDAV `VTODO` task lists (`MKCALENDAR` with RFC 5689 extended `MKCOL` fallback) from the PWA side drawer and Settings
 - [x] Markdown checklist Import (Add / smart Replace preserving matched tasks) & Export to clipboard in `@tasker/core` + PWA side drawer (supporting optional top-level category bullets with indented sublists)
 
 ## Milestone 6 — Recipe & Meal Planning (PWA)

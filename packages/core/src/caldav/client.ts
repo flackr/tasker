@@ -42,6 +42,31 @@ export interface DeleteTaskOptions {
   ifMatch?: string;
 }
 
+export interface CreateTaskCalendarOptions {
+  /** Optional explicit URL slug; otherwise derived from `displayName`. */
+  slug?: string;
+  /** Optional known calendar hrefs used to avoid colliding slugs before sending a request. */
+  existingHrefs?: string[];
+}
+
+function escapeXmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function slugifyCalendarName(displayName: string): string {
+  const slug = displayName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'tasks';
+}
+
 function findSuccessPropstat(response: XmlElement): XmlElement | undefined {
   const propstats = findElementsByNS(response, DAV_NS, 'propstat');
   for (let i = 0; i < propstats.length; i++) {
@@ -166,6 +191,115 @@ export class CalDavClient {
     }
 
     return calendars;
+  }
+
+  /**
+   * Creates a new VTODO-capable CalDAV task list collection via RFC 4791 `MKCALENDAR`
+   * (with automatic fallback to RFC 5689 extended `MKCOL` if `MKCALENDAR` is rejected
+   * by a proxy/CORS policy, and automatic slug disambiguation on collision).
+   */
+  async createTaskCalendar(
+    displayName: string,
+    options?: CreateTaskCalendarOptions,
+  ): Promise<CalendarInfo> {
+    const trimmedName = displayName.trim();
+    if (!trimmedName) {
+      throw new Error('Task list name cannot be empty.');
+    }
+
+    const calHome = `/remote.php/dav/calendars/${encodeURIComponent(this.credentials.username)}/`;
+    const baseSlug = options?.slug ? slugifyCalendarName(options.slug) : slugifyCalendarName(trimmedName);
+    const existingSet = new Set(
+      (options?.existingHrefs ?? []).map((h) => ensureTrailingSlash(extractPathname(h)).toLowerCase()),
+    );
+
+    const mkcalendarBody = `<?xml version="1.0" encoding="utf-8"?>
+<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:set>
+    <d:prop>
+      <d:displayname>${escapeXmlText(trimmedName)}</d:displayname>
+      <c:supported-calendar-component-set>
+        <c:comp name="VTODO" />
+      </c:supported-calendar-component-set>
+    </d:prop>
+  </d:set>
+</c:mkcalendar>`;
+
+    const mkcolBody = `<?xml version="1.0" encoding="utf-8"?>
+<d:mkcol xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:set>
+    <d:prop>
+      <d:resourcetype>
+        <d:collection />
+        <c:calendar />
+      </d:resourcetype>
+      <d:displayname>${escapeXmlText(trimmedName)}</d:displayname>
+      <c:supported-calendar-component-set>
+        <c:comp name="VTODO" />
+      </c:supported-calendar-component-set>
+    </d:prop>
+  </d:set>
+</d:mkcol>`;
+
+    const maxAttempts = options?.slug ? 1 : 6;
+    let suffix = 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let candidateSlug = suffix === 1 ? baseSlug : `${baseSlug}-${suffix}`;
+      let href = `${calHome}${encodeURIComponent(candidateSlug)}/`;
+      while (!options?.slug && existingSet.has(href.toLowerCase())) {
+        suffix += 1;
+        candidateSlug = `${baseSlug}-${suffix}`;
+        href = `${calHome}${encodeURIComponent(candidateSlug)}/`;
+      }
+
+      const url = buildDavUrl(this.credentials.baseUrl, href);
+      const xmlHeaders = this.authHeaders({
+        'Content-Type': 'application/xml; charset=utf-8',
+      });
+
+      let response;
+      let tryExtendedMkcol = false;
+      try {
+        response = await this.fetchImpl(url, {
+          method: 'MKCALENDAR',
+          headers: xmlHeaders,
+          body: mkcalendarBody,
+        });
+        if (response.status === 501) {
+          tryExtendedMkcol = true;
+        }
+      } catch {
+        // Proxy or CORS preflight may reject MKCALENDAR while allowing MKCOL
+        tryExtendedMkcol = true;
+      }
+
+      if (tryExtendedMkcol) {
+        response = await this.fetchImpl(url, {
+          method: 'MKCOL',
+          headers: xmlHeaders,
+          body: mkcolBody,
+        });
+      }
+
+      if (response && response.ok) {
+        return {
+          href,
+          displayName: trimmedName,
+        };
+      }
+
+      const status = response ? response.status : 0;
+      if (!options?.slug && (status === 405 || status === 409 || status === 412)) {
+        existingSet.add(href.toLowerCase());
+        suffix += 1;
+        continue;
+      }
+
+      throwForHttpStatus(status, 'createTaskCalendar');
+    }
+
+    throw new Error(`Could not create task list "${trimmedName}": a calendar with that name already exists.`);
   }
 
   /**

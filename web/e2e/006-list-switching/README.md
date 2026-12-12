@@ -40,3 +40,13 @@ As a mobile user, I want a compact single-line header showing the active list an
 
 ---
 
+## User creates a new "Camping" VTODO task list from the side drawer, switches into it, and adds an item
+
+![User creates a new "Camping" VTODO task list from the side drawer, switches into it, and adds an item](./screenshots/004-created-new-list.png)
+
+**Verifications:**
+- [x] Header shows Camping with Synced status and Tent is listed
+- [x] Mock CalDAV server created the VTODO "camping" calendar and persisted Tent
+
+---
+

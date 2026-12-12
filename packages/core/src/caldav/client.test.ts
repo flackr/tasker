@@ -99,6 +99,48 @@ describe('CalDavClient integration against @tasker/mock-caldav', () => {
     expect(ctag2).not.toBe(ctag1);
   });
 
+  it('creates new VTODO task lists via MKCALENDAR with slug collision disambiguation and MKCOL fallback', async () => {
+    const backend = createMockCalDav({
+      auth: { username: 'alice', password: 'secret' },
+    });
+    const client = createCalDavClient(credentials, { fetch: backend.createFetch() });
+
+    // Create a brand new task list
+    const packing = await client.createTaskCalendar('Packing List');
+    expect(packing).toEqual({
+      href: '/remote.php/dav/calendars/alice/packing-list/',
+      displayName: 'Packing List',
+    });
+
+    // Creating a list whose slug collides with existing "shopping" auto-disambiguates to shopping-2
+    const shopping2 = await client.createTaskCalendar('Shopping');
+    expect(shopping2).toEqual({
+      href: '/remote.php/dav/calendars/alice/shopping-2/',
+      displayName: 'Shopping',
+    });
+
+    const calendars = await client.listTaskCalendars();
+    expect(calendars.map((c) => c.href)).toContain('/remote.php/dav/calendars/alice/packing-list/');
+    expect(calendars.map((c) => c.href)).toContain('/remote.php/dav/calendars/alice/shopping-2/');
+
+    // Verify RFC 5689 extended MKCOL fallback when MKCALENDAR fails with 501 or network/CORS error
+    const baseFetch = backend.createFetch();
+    const fallbackClient = createCalDavClient(credentials, {
+      fetch: async (url, init) => {
+        if (init?.method === 'MKCALENDAR') {
+          throw new TypeError('CORS preflight blocked MKCALENDAR');
+        }
+        return baseFetch(url, init);
+      },
+    });
+    const camping = await fallbackClient.createTaskCalendar('Camping & Trips');
+    expect(camping).toEqual({
+      href: '/remote.php/dav/calendars/alice/camping-trips/',
+      displayName: 'Camping & Trips',
+    });
+    expect((await client.listTaskCalendars()).map((c) => c.displayName)).toContain('Camping & Trips');
+  });
+
   it('throws AUTH_FAILED on 401 responses', async () => {
     const backend = createMockCalDav({
       auth: { username: 'alice', password: 'right-password' },

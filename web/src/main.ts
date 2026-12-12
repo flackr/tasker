@@ -47,6 +47,7 @@ import {
   renderListBanners,
   renderListShell,
   renderListToolbar,
+  renderNewListModal,
   renderTaskGroups,
 } from './ui/list-view';
 import { renderSettingsView } from './ui/settings-view';
@@ -79,6 +80,9 @@ interface AppState {
   drawerOpen: boolean;
   addingTask: boolean;
   importingMarkdown: boolean;
+  creatingListModal: boolean;
+  creatingListBusy: boolean;
+  creatingListError: string | null;
   feedbackMessage: string | null;
 }
 
@@ -129,6 +133,9 @@ const state: AppState = {
   drawerOpen: false,
   addingTask: false,
   importingMarkdown: false,
+  creatingListModal: false,
+  creatingListBusy: false,
+  creatingListError: null,
   feedbackMessage: null,
 };
 
@@ -162,6 +169,9 @@ async function switchCalendar(
   state.drawerOpen = false;
   state.addingTask = false;
   state.importingMarkdown = false;
+  state.creatingListModal = false;
+  state.creatingListBusy = false;
+  state.creatingListError = null;
   state.feedbackMessage = null;
   state.focusedUid = null;
   state.editingUid = null;
@@ -264,7 +274,11 @@ async function bootstrap(): Promise<void> {
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (state.addingTask) {
+    if (state.creatingListModal && !state.creatingListBusy) {
+      state.creatingListModal = false;
+      state.creatingListError = null;
+      render();
+    } else if (state.addingTask) {
       state.addingTask = false;
       render();
     } else if (state.importingMarkdown) {
@@ -666,6 +680,40 @@ async function handleImportMarkdown(markdown: string, mode: 'add' | 'replace'): 
   }
 }
 
+async function handleCreateTaskList(name: string): Promise<void> {
+  if (!state.credentials || state.creatingListBusy) return;
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  if (!navigator.onLine) {
+    state.creatingListError = 'Creating a new task list requires an internet connection.';
+    render();
+    return;
+  }
+
+  state.creatingListBusy = true;
+  state.creatingListError = null;
+  render();
+
+  try {
+    const client = createCalDavClient(state.credentials);
+    const created = await client.createTaskCalendar(trimmed, {
+      existingHrefs: state.calendars.map((c) => c.href),
+    });
+    await storage.calendars.putCalendar(created);
+    state.creatingListBusy = false;
+    state.creatingListModal = false;
+    state.creatingListError = null;
+    await switchCalendar(created.href, { forceSync: true, openListTab: true });
+    state.feedbackMessage = `Created task list "${created.displayName}".`;
+    render();
+  } catch (error) {
+    state.creatingListBusy = false;
+    state.creatingListError =
+      error instanceof Error ? error.message : 'Failed to create task list.';
+    render();
+  }
+}
+
 function getActiveCalendarName(): string | undefined {
   if (!state.credentials?.calendarHref) return undefined;
   return state.calendars.find((c) => c.href === state.credentials?.calendarHref)?.displayName;
@@ -772,11 +820,24 @@ function renderNavDrawer(hasCalendar: boolean): string {
         </div>
 
         ${
-          state.calendars.length > 0
+          state.calendars.length > 0 || state.credentials
             ? `
           <div class="drawer-section">
             <div class="drawer-section-label">Task Lists</div>
             ${calendarItems}
+            ${
+              state.credentials
+                ? `<button
+                    type="button"
+                    id="nav-new-list"
+                    class="drawer-item drawer-item-add"
+                    data-testid="nav-new-list"
+                    ${state.isOnline ? '' : 'disabled title="Requires internet connection"'}
+                  >
+                    <span>+ New task list</span>
+                  </button>`
+                : ''
+            }
           </div>`
             : ''
         }
@@ -1028,17 +1089,34 @@ function render(): void {
   }
 
   // 4. Modals — skip replacing #modal-slot if the exact same modal is already open!
-  const nextModalKey = state.addingTask && hasCalendar
-    ? 'add-task'
-    : state.importingMarkdown
-      ? 'import'
-      : editingTask
-        ? `editor:${editingTask.uid}:${state.confirmingDelete ? '1' : '0'}`
-        : '';
+  const nextModalKey = state.creatingListModal
+    ? `new-list:${state.creatingListBusy ? '1' : '0'}:${state.creatingListError ?? ''}`
+    : state.addingTask && hasCalendar
+      ? 'add-task'
+      : state.importingMarkdown
+        ? 'import'
+        : editingTask
+          ? `editor:${editingTask.uid}:${state.confirmingDelete ? '1' : '0'}`
+          : '';
 
   if (nextModalKey !== renderedModalKey) {
+    const prevNewListValue =
+      renderedModalKey.startsWith('new-list:') && nextModalKey.startsWith('new-list:')
+        ? modalSlot!.querySelector<HTMLInputElement>('#new-list-name')?.value ?? ''
+        : '';
     renderedModalKey = nextModalKey;
-    if (state.addingTask && hasCalendar) {
+    if (state.creatingListModal) {
+      modalSlot!.innerHTML = renderNewListModal({
+        creating: state.creatingListBusy,
+        error: state.creatingListError,
+      });
+      bindNewListModalEvents();
+      const nameInput = modalSlot!.querySelector<HTMLInputElement>('#new-list-name');
+      if (nameInput) {
+        if (prevNewListValue) nameInput.value = prevNewListValue;
+        if (!state.creatingListBusy) nameInput.focus();
+      }
+    } else if (state.addingTask && hasCalendar) {
       modalSlot!.innerHTML = renderAddTaskModal({ categoryOrder: state.categoryOrder });
       bindAddTaskModalEvents();
       modalSlot!.querySelector<HTMLInputElement>('#modal-add-summary')?.focus();
@@ -1112,6 +1190,16 @@ function bindDrawerEvents(): void {
         }
         void switchCalendar(href, { openListTab: true });
       });
+    });
+
+  drawerSlot!
+    .querySelector<HTMLButtonElement>('#nav-new-list')
+    ?.addEventListener('click', () => {
+      state.drawerOpen = false;
+      state.creatingListModal = true;
+      state.creatingListBusy = false;
+      state.creatingListError = null;
+      render();
     });
 
   drawerSlot!
@@ -1189,6 +1277,35 @@ function bindPersistentListShellEvents(): void {
       state.addingTask = true;
       render();
     });
+}
+
+function bindNewListModalEvents(): void {
+  const closeModal = () => {
+    if (state.creatingListBusy) return;
+    state.creatingListModal = false;
+    state.creatingListError = null;
+    render();
+  };
+  modalSlot!
+    .querySelector<HTMLButtonElement>('#new-list-close-x')
+    ?.addEventListener('click', closeModal);
+  modalSlot!
+    .querySelector<HTMLButtonElement>('#new-list-cancel')
+    ?.addEventListener('click', closeModal);
+  modalSlot!
+    .querySelector<HTMLDivElement>('#new-list-backdrop')
+    ?.addEventListener('click', (event) => {
+      if (event.target === event.currentTarget) {
+        closeModal();
+      }
+    });
+
+  const form = modalSlot!.querySelector<HTMLFormElement>('#new-list-form');
+  form?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const name = String(new FormData(form).get('name') ?? '');
+    void handleCreateTaskList(name);
+  });
 }
 
 function bindAddTaskModalEvents(): void {
@@ -1506,6 +1623,9 @@ function bindSettingsEvents(): void {
     state.drawerOpen = false;
     state.addingTask = false;
     state.importingMarkdown = false;
+    state.creatingListModal = false;
+    state.creatingListBusy = false;
+    state.creatingListError = null;
     state.feedbackMessage = null;
     state.connectionState = 'idle';
     state.statusMessage = 'Credentials and local cache cleared.';
@@ -1564,6 +1684,15 @@ function bindSettingsEvents(): void {
     if (!calendarHref) return;
     await switchCalendar(calendarHref, { forceSync: true, openListTab: true });
   });
+
+  mainSlot!
+    .querySelector<HTMLButtonElement>('#settings-new-list-btn')
+    ?.addEventListener('click', () => {
+      state.creatingListModal = true;
+      state.creatingListBusy = false;
+      state.creatingListError = null;
+      render();
+    });
 
   mainSlot!
     .querySelector<HTMLInputElement>('#toggle-auto-categorize')

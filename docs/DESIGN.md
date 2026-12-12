@@ -123,6 +123,7 @@ Each grocery list is a separate CalDAV **calendar** collection. Within a collect
 | HTTP Method | Purpose |
 |---|---|
 | `PROPFIND` (depth 1) | List all calendars for a user |
+| `MKCALENDAR` / `MKCOL` | Create a new `VTODO` task list calendar (`MKCALENDAR` with RFC 5689 extended `MKCOL` fallback for CORS proxies that allow `MKCOL` only) |
 | `REPORT` (calendar-query) | Fetch all `VTODO` components from a calendar |
 | `PUT` | Create or update a single task (`/dav/calendars/<user>/<cal>/<uid>.ics`) |
 | `DELETE` | Remove a task |

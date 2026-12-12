@@ -192,6 +192,15 @@ export class MockCalDavBackend {
     return cal.ctagOverride ?? `ctag-${cal.slug}-${cal.ctagVersion}`;
   }
 
+  getCalendars(): MockCalendar[] {
+    return Array.from(this.calendars.values()).map((cal) => ({
+      slug: cal.slug,
+      displayName: cal.displayName,
+      components: [...cal.components],
+      ctag: this.getCalendarCTag(cal.slug),
+    }));
+  }
+
   getTasks(calendarSlug: string): MockTaskResource[] {
     const result: MockTaskResource[] = [];
     for (const task of this.tasks.values()) {
@@ -261,7 +270,7 @@ export class MockCalDavBackend {
 
     const corsHeaders: Record<string, string> = {
       'Access-Control-Allow-Origin': this.allowedOrigin ?? headers.origin ?? '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PROPFIND, REPORT, MKCOL, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PROPFIND, REPORT, MKCOL, MKCALENDAR, OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type, Depth, Prefer, If-Match, If-None-Match',
       'Access-Control-Expose-Headers': 'ETag, DAV',
     };
@@ -366,6 +375,38 @@ export class MockCalDavBackend {
     }
 
     const slug = segments[0];
+
+    // Create a new calendar collection via MKCALENDAR (RFC 4791) or extended MKCOL (RFC 5689)
+    if (segments.length === 1 && (method === 'MKCALENDAR' || method === 'MKCOL')) {
+      if (this.calendars.has(slug)) {
+        return { status: 405, headers: corsHeaders, body: 'Calendar already exists' };
+      }
+      const displayNameMatch = /<(?:\w+:)?displayname[^>]*>([\s\S]*?)<\/(?:\w+:)?displayname>/i.exec(body);
+      const rawDisplayName = displayNameMatch
+        ? displayNameMatch[1]
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&quot;', '"')
+            .replaceAll('&apos;', "'")
+            .replaceAll('&amp;', '&')
+            .trim()
+        : decodeURIComponent(slug);
+      const components: ('VTODO' | 'VEVENT')[] = [];
+      const compRegex = /<(?:\w+:)?comp\b[^>]*name=["'](VTODO|VEVENT)["'][^>]*\/?>/gi;
+      let compMatch: RegExpExecArray | null;
+      while ((compMatch = compRegex.exec(body)) !== null) {
+        const comp = compMatch[1].toUpperCase() as 'VTODO' | 'VEVENT';
+        if (!components.includes(comp)) components.push(comp);
+      }
+      this.calendars.set(slug, {
+        slug,
+        displayName: rawDisplayName || decodeURIComponent(slug),
+        components: components.length > 0 ? components : ['VTODO', 'VEVENT'],
+        ctagVersion: 1,
+      });
+      return { status: 201, headers: corsHeaders, body: '' };
+    }
+
     const cal = this.calendars.get(slug);
     if (!cal) {
       return { status: 404, headers: corsHeaders, body: 'Calendar not found' };

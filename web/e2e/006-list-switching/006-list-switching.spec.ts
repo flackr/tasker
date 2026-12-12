@@ -194,6 +194,44 @@ test('US-006: Compact mobile header, side drawer list switching, + add-task dial
     await page.getByTestId('sync-now').click();
     await expect(page.locator('.category-heading')).toHaveText(['Fasteners', 'Electrical']);
 
+    // Create a brand-new CalDAV VTODO task list from the side drawer ("Camping")
+    await page.getByTestId('menu-toggle-btn').click();
+    await page.getByTestId('nav-new-list').click();
+    await expect(page.getByTestId('new-list-modal')).toBeVisible();
+    await page.getByTestId('new-list-name').fill('Camping');
+    await page.getByTestId('create-list-submit').click();
+    await expect(page.getByTestId('new-list-modal')).toBeHidden();
+    await expect(page.getByTestId('header-title')).toContainText('Camping');
+    await expect(page.getByTestId('header-status')).toHaveText('Synced');
+    await expect(page.getByTestId('feedback-banner')).toContainText('Created task list "Camping"');
+
+    // Add a task to the new Camping list and verify persistence on the CalDAV server
+    await page.getByTestId('inline-add-input').fill('Tent');
+    await page.getByTestId('inline-add-input').press('Enter');
+    await expect(page.getByTestId('task-list')).toContainText('Tent');
+    await expect(page.getByTestId('pending-badge')).toBeHidden();
+
+    await tester.step('created-new-list', {
+      description: 'User creates a new "Camping" VTODO task list from the side drawer, switches into it, and adds an item',
+      verifications: [
+        {
+          spec: 'Header shows Camping with Synced status and Tent is listed',
+          check: async () => {
+            await expect(page.getByTestId('header-title')).toContainText('Camping');
+            await expect(page.getByTestId('task-list')).toContainText('Tent');
+          },
+        },
+        {
+          spec: 'Mock CalDAV server created the VTODO "camping" calendar and persisted Tent',
+          check: async () => {
+            const campingCal = server.backend.getCalendars().find((c) => c.slug === 'camping');
+            expect(campingCal).toMatchObject({ displayName: 'Camping', components: ['VTODO'] });
+            expect(server.backend.getTasks('camping').some((t) => t.ics.includes('SUMMARY:Tent'))).toBe(true);
+          },
+        },
+      ],
+    });
+
     tester.generateDocs();
   } finally {
     await server.close();

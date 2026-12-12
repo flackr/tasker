@@ -83,7 +83,15 @@ export function renderSettingsView({
           <button type="button" id="logout" class="btn-secondary">Clear &amp; Logout</button>
         </div>
       </form>
-      ${calendars.length > 0 ? renderCalendarPicker(calendars, credentials?.calendarHref) : ''}
+      ${
+        calendars.length > 0
+          ? renderCalendarPicker(calendars, credentials?.calendarHref, connectionState === 'connected')
+          : credentials && connectionState === 'connected'
+            ? `<div class="calendar-form">
+                <button type="button" id="settings-new-list-btn" data-testid="settings-new-list-btn">New task list</button>
+              </div>`
+            : ''
+      }
 
       <div class="settings-section" data-testid="ai-settings-section">
         <div class="panel-header">
@@ -134,7 +142,11 @@ function renderMissingConfigBanner(configPath: string, creating: boolean): strin
   `;
 }
 
-function renderCalendarPicker(calendars: CalendarInfo[], selectedHref?: string): string {
+function renderCalendarPicker(
+  calendars: CalendarInfo[],
+  selectedHref?: string,
+  canCreate = false,
+): string {
   const options = calendars
     .map(
       (calendar) =>
@@ -150,6 +162,11 @@ function renderCalendarPicker(calendars: CalendarInfo[], selectedHref?: string):
       </label>
       <div class="actions">
         <button type="submit">Load tasks</button>
+        ${
+          canCreate
+            ? '<button type="button" id="settings-new-list-btn" class="btn-secondary" data-testid="settings-new-list-btn">New task list</button>'
+            : ''
+        }
       </div>
     </form>
   `;

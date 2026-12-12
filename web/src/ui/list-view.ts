@@ -18,6 +18,11 @@ export interface AddTaskModalProps {
   categoryOrder: string[];
 }
 
+export interface NewListModalProps {
+  creating: boolean;
+  error: string | null;
+}
+
 interface CategoryGroup {
   label: string;
   tasks: Task[];
@@ -245,6 +250,41 @@ export function renderAddTaskModal({ categoryOrder }: AddTaskModalProps): string
           <div class="actions">
             <button type="submit">Add task</button>
             <button type="button" class="btn-secondary" id="add-task-cancel">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderNewListModal({ creating, error }: NewListModalProps): string {
+  return `
+    <div class="modal-backdrop" id="new-list-backdrop" data-testid="new-list-modal">
+      <div class="panel modal-card" role="dialog" aria-modal="true" aria-labelledby="new-list-title">
+        <div class="panel-header">
+          <h2 id="new-list-title">New Task List</h2>
+          <button type="button" class="btn-ghost" id="new-list-close-x" aria-label="Close" ${creating ? 'disabled' : ''}>Close</button>
+        </div>
+        <form id="new-list-form" class="stack-form" data-testid="new-list-form">
+          <label>
+            <span>List name</span>
+            <input
+              id="new-list-name"
+              name="name"
+              type="text"
+              required
+              placeholder="e.g. Groceries, Packing, Home"
+              aria-label="List name"
+              data-testid="new-list-name"
+              ${creating ? 'disabled' : ''}
+            />
+          </label>
+          ${error ? `<p class="form-error" role="alert" data-testid="new-list-error">${escapeHtml(error)}</p>` : ''}
+          <div class="actions">
+            <button type="submit" data-testid="create-list-submit" ${creating ? 'disabled' : ''}>
+              ${creating ? 'Creating…' : 'Create list'}
+            </button>
+            <button type="button" class="btn-secondary" id="new-list-cancel" ${creating ? 'disabled' : ''}>Cancel</button>
           </div>
         </form>
       </div>

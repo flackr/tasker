@@ -45,6 +45,7 @@ A single stateful mock backend is shared by Vitest integration tests, PWA Playwr
 
 Capabilities:
 - `PROPFIND` (calendar discovery with `supported-calendar-component-set`, `VTODO` vs `VEVENT` filtering, and `{getctag}`).
+- `MKCALENDAR` and RFC 5689 extended `MKCOL` (creating new `VTODO` calendars, `405` on slug collision).
 - `REPORT` (`calendar-query` returning `href`, `getetag`, and `calendar-data`).
 - `PUT` creating/updating VTODO items, enforcing `If-Match` (returning `412 Precondition Failed` on ETag mismatch), returning new `ETag`, and bumping collection `CTag`.
 - `DELETE` removing VTODO items and bumping `CTag`.
